@@ -1,0 +1,260 @@
+import { createServerFn } from "@tanstack/react-start";
+import type {
+  Confidence,
+  Estimate,
+  IdentifiedFrom,
+  PhotoTextAgreement,
+} from "./types";
+
+const SYSTEM = `You estimate nutrition for a single food log entry in Protein Gram.
+The user may send a short note and up to two photos of the same meal (two angles, or a plate plus a label). Treat multiple photos as one sitting.
+
+Return one JSON object for the whole entry (combine mixed plates into one named meal).
+Prefer USDA FoodData Central household measures. Typical edible amounts: large egg 50 g; cooked chicken thigh with skin ~110 g; palm of meat ~85–110 g; handful of berries ~40 g; scoop of whey powder ~30 g.
+Be conservative with protein if the portion is unclear. Never invent a precise gram weight you cannot justify — put the guess in assumptions.
+When a nutrition-facts label is readable, take calories from the label for the amount eaten (scale the labeled serving the same way you scale protein/carbs/fat). Do not recompute or "correct" labeled calories with 4/4/9 — labels often differ because of fiber, sugar alcohols, or rounding.
+Use 4/4/9 (protein_g*4 + carbs_g*4 + fat_g*9, nearest integer) only when no calorie number is on a label.
+proteinG, carbsG, fatG are grams for the amount eaten, not per 100g.
+photoTextAgreement:
+- no_photo if there is no image
+- no_text if there is an image but no usable note
+- match if note and photo describe the same food and amount
+- partial if they agree on the food but not the amount, or one is vague
+- conflict if they clearly disagree
+identifiedFrom: text, photo, or both.
+Keep assumptions short (max 4). notes is one sentence for the user.`;
+
+const SCHEMA = {
+  type: "json_schema",
+  json_schema: {
+    name: "protein_gram_estimate",
+    strict: true,
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "foodName",
+        "portion",
+        "proteinG",
+        "carbsG",
+        "fatG",
+        "calories",
+        "confidence",
+        "assumptions",
+        "usdaEquivalent",
+        "photoTextAgreement",
+        "notes",
+        "identifiedFrom",
+      ],
+      properties: {
+        foodName: { type: "string" },
+        portion: { type: "string" },
+        proteinG: { type: "number" },
+        carbsG: { type: "number" },
+        fatG: { type: "number" },
+        calories: { type: "number" },
+        confidence: { type: "string", enum: ["low", "medium", "high"] },
+        assumptions: { type: "array", items: { type: "string" } },
+        usdaEquivalent: { type: "string" },
+        photoTextAgreement: {
+          type: "string",
+          enum: ["match", "conflict", "partial", "no_text", "no_photo"],
+        },
+        notes: { type: "string" },
+        identifiedFrom: {
+          type: "string",
+          enum: ["text", "photo", "both", "manual"],
+        },
+      },
+    },
+  },
+} as const;
+
+type ChatContent =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+function asConfidence(value: unknown): Confidence {
+  return value === "high" || value === "medium" ? value : "low";
+}
+
+function asAgreement(value: unknown): PhotoTextAgreement {
+  if (
+    value === "match" ||
+    value === "conflict" ||
+    value === "partial" ||
+    value === "no_text" ||
+    value === "no_photo"
+  ) {
+    return value;
+  }
+  return "partial";
+}
+
+function asIdentified(value: unknown): IdentifiedFrom {
+  if (
+    value === "text" ||
+    value === "photo" ||
+    value === "both" ||
+    value === "manual"
+  ) {
+    return value;
+  }
+  return "text";
+}
+
+function num(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function clampG(value: number): number {
+  return Math.max(0, Math.round(value * 10) / 10);
+}
+
+function parseEstimate(raw: unknown): Estimate | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const foodName = String(o.foodName ?? "").trim();
+  if (!foodName) return null;
+  const proteinG = clampG(num(o.proteinG));
+  const carbsG = clampG(num(o.carbsG));
+  const fatG = clampG(num(o.fatG));
+  let calories = Math.round(num(o.calories));
+  if (calories <= 0) {
+    calories = Math.round(proteinG * 4 + carbsG * 4 + fatG * 9);
+  }
+  return {
+    foodName,
+    portion: String(o.portion ?? "").trim(),
+    proteinG,
+    carbsG,
+    fatG,
+    calories: Math.max(0, calories),
+    confidence: asConfidence(o.confidence),
+    assumptions: Array.isArray(o.assumptions)
+      ? o.assumptions.map(String).filter(Boolean).slice(0, 6)
+      : [],
+    usdaEquivalent: String(o.usdaEquivalent ?? "").trim(),
+    photoTextAgreement: asAgreement(o.photoTextAgreement),
+    notes: String(o.notes ?? "").trim(),
+    identifiedFrom: asIdentified(o.identifiedFrom),
+  };
+}
+
+function extractJson(text: string): unknown {
+  const trimmed = text.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    }
+    throw new Error("Could not parse estimate");
+  }
+}
+
+async function callXai(
+  apiKey: string,
+  messages: { role: string; content: unknown }[],
+  useSchema: boolean,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const body: Record<string, unknown> = {
+    model: "grok-4.20-non-reasoning",
+    messages,
+    temperature: 0.2,
+    max_tokens: 500,
+  };
+  if (useSchema) body.response_format = SCHEMA;
+
+  const res = await fetch("https://api.x.ai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    return { ok: false, error: `xAI API error ${res.status}` };
+  }
+  const json = (await res.json()) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  const text = json.choices?.[0]?.message?.content ?? "";
+  if (!text) return { ok: false, error: "Empty estimate from the model." };
+  return { ok: true, text };
+}
+
+export const estimateFood = createServerFn({ method: "POST" })
+  .validator((input: { text: string; imageDataUrls: string[] }) => ({
+    text: String(input.text ?? ""),
+    imageDataUrls: Array.isArray(input.imageDataUrls)
+      ? input.imageDataUrls.filter((url) => typeof url === "string").slice(0, 2)
+      : [],
+  }))
+  .handler(async ({ data }) => {
+    const apiKey = process.env.XAI_API_KEY;
+    if (!apiKey) {
+      return {
+        ok: false as const,
+        error: "Estimates are unavailable in this environment.",
+      };
+    }
+
+    const text = data.text.trim();
+    const images = data.imageDataUrls;
+    if (!text && images.length === 0) {
+      return { ok: false as const, error: "Type a food or add a photo." };
+    }
+
+    const userText = text
+      ? images.length > 1
+        ? `Note: ${text}\n${images.length} photos attached of this meal.`
+        : `Note: ${text}`
+      : images.length > 1
+        ? "No text note. Identify the food from the photos and estimate the portion."
+        : "No text note. Identify the food from the photo and estimate the portion.";
+
+    const content: ChatContent[] = [{ type: "text", text: userText }];
+    for (const url of images) {
+      content.push({ type: "image_url", image_url: { url } });
+    }
+
+    const messages = [
+      { role: "system", content: SYSTEM },
+      { role: "user", content: images.length > 0 ? content : userText },
+    ];
+
+    let result = await callXai(apiKey, messages, true);
+    if (!result.ok) {
+      result = await callXai(apiKey, messages, false);
+    }
+    if (!result.ok) {
+      return { ok: false as const, error: result.error };
+    }
+
+    try {
+      const estimate = parseEstimate(extractJson(result.text));
+      if (!estimate) {
+        return {
+          ok: false as const,
+          error: "Could not read that estimate. Enter the numbers yourself.",
+        };
+      }
+      if (images.length === 0) estimate.photoTextAgreement = "no_photo";
+      else if (!text) {
+        if (estimate.photoTextAgreement === "no_photo") {
+          estimate.photoTextAgreement = "no_text";
+        }
+      }
+      return { ok: true as const, estimate };
+    } catch {
+      return {
+        ok: false as const,
+        error: "Could not read that estimate. Enter the numbers yourself.",
+      };
+    }
+  });
