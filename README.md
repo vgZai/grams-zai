@@ -52,22 +52,22 @@ These are easy to lose and they change estimates:
 - Analysis JPEG: longest edge **768**, quality **0.72**, white canvas behind
 - Log thumbnail: 180 @ 0.62
 
-Shrinking before upload is load-bearing for speed and cost. Don't send full camera files.
+Shrinking before upload is load-bearing for speed and cost. Don't send full camera files. The server still refuses anything that is not a JPEG data URL, a note over 1,000 characters, a third photo, or a single photo over 8 MB. A `429` or `500` from xAI is not retried. The no-schema retry runs only when the structured response itself is rejected.
 
 ## Not server
 
 | Path | Behavior |
 |------|----------|
 | Manual Entry | Client only. Calories = 4/4/9. No model. |
-| Daily protein target | `localStorage` (`gram-study-log` v2), same store as the log |
+| Daily protein target | `localStorage` (`gram-study-log` v3), same store as the log |
 | Log / edit / delete | Client. Tapping a row reopens the review sheet |
 | Remaining vs over | Remaining (short of target) = red; over = green |
 
 ## Store
 
-`localStorage` key `gram-study-log`, persist version **2**, max **120** entries. Fields include carbs/fat, `userEdited`, `identifiedFrom`, `photoTextAgreement`. Clearing site data wipes the log and the target.
+`localStorage` key `gram-study-log`, persist version **3**. Entries are not capped. A JPEG thumbnail is kept for 30 days, then dropped so the text log can stay. Fields include carbs/fat, `userEdited`, `identifiedFrom`, `photoTextAgreement`. Clearing site data wipes the log and the target.
 
-There is no cloud account. Move phones with **Backup** → `gram-backup.json` (AirDrop / Drive / mail) → **Restore** on the new phone. CSV is spreadsheet-only, not a restore. Restore merges by entry id and keeps the existing daily target if one is already set.
+There is no cloud account. Move phones with **Backup** → `gram-backup.json` (AirDrop / Drive / mail) → **Restore** on the new phone. CSV is spreadsheet-only, not a restore. Restore accepts only a file whose `app` is `gram`. Entries merge by id: new meals are added, and a meal already on the phone is replaced when the file’s copy differs. Meals that exist only on the phone stay. A protein target in the file replaces the one on the phone; a file with no target leaves it alone.
 
 Logging works on past days too. The entry stays on the day you're viewing. Today stamps the real clock and shows no time field. A past day asks for a time: 8:00 on an empty day, then four hours after the latest backfilled row; if that day already has a live entry, the default is the current clock on that date. `backfilled` marks rows that were logged after the day.
 

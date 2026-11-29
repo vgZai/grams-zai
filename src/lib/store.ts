@@ -3,7 +3,8 @@ import { persist } from "zustand/middleware";
 import { dayKey } from "./dates";
 import type { DayTotals, LogEntry } from "./types";
 
-const MAX_ENTRIES = 120;
+const THUMB_DAYS = 30;
+const THUMB_TTL_MS = THUMB_DAYS * 24 * 60 * 60 * 1000;
 
 type PersistShape = {
   entries: LogEntry[];
@@ -18,7 +19,7 @@ type Store = PersistShape & {
   importBackup: (incoming: {
     entries: unknown[];
     proteinTarget?: number;
-  }) => number;
+  }) => { added: number; updated: number; targetChanged: boolean };
 };
 
 function asNumber(value: unknown): number {
@@ -67,6 +68,36 @@ function migrateEntry(raw: Record<string, unknown>): LogEntry {
   };
 }
 
+function entryChanged(local: LogEntry, incoming: LogEntry): boolean {
+  return (
+    local.foodName !== incoming.foodName ||
+    local.portion !== incoming.portion ||
+    local.proteinG !== incoming.proteinG ||
+    local.carbsG !== incoming.carbsG ||
+    local.fatG !== incoming.fatG ||
+    local.calories !== incoming.calories ||
+    local.notes !== incoming.notes ||
+    local.inputText !== incoming.inputText ||
+    local.dayKey !== incoming.dayKey ||
+    local.createdAt !== incoming.createdAt ||
+    local.userEdited !== incoming.userEdited ||
+    local.backfilled !== incoming.backfilled ||
+    local.confidence !== incoming.confidence
+  );
+}
+
+function thinEntries(entries: LogEntry[]): LogEntry[] {
+  const cutoff = Date.now() - THUMB_TTL_MS;
+  return entries
+    .map((entry) => {
+      if (!entry.thumbnail) return entry;
+      const at = Date.parse(entry.createdAt);
+      if (Number.isFinite(at) && at >= cutoff) return entry;
+      return { ...entry, thumbnail: null };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 export const useLogStore = create<Store>()(
   persist(
     (set) => ({
@@ -74,7 +105,7 @@ export const useLogStore = create<Store>()(
       proteinTarget: 0,
       addEntry: (entry) =>
         set((state) => ({
-          entries: [entry, ...state.entries].slice(0, MAX_ENTRIES),
+          entries: thinEntries([entry, ...state.entries]),
         })),
       updateEntry: (id, patch) =>
         set((state) => ({
@@ -90,37 +121,41 @@ export const useLogStore = create<Store>()(
         set({ proteinTarget: Math.max(0, Math.round(grams)) }),
       importBackup: (incoming) => {
         let added = 0;
+        let updated = 0;
+        let targetChanged = false;
         set((state) => {
           const byId = new Map(state.entries.map((entry) => [entry.id, entry]));
           for (const raw of incoming.entries) {
             if (!raw || typeof raw !== "object") continue;
             const entry = migrateEntry(raw as Record<string, unknown>);
-            if (!entry.id || byId.has(entry.id)) continue;
-            byId.set(entry.id, entry);
-            added += 1;
+            if (!entry.id) continue;
+            const local = byId.get(entry.id);
+            if (!local) {
+              byId.set(entry.id, entry);
+              added += 1;
+              continue;
+            }
+            if (!entryChanged(local, entry)) continue;
+            byId.set(entry.id, entry.thumbnail ? entry : { ...entry, thumbnail: local.thumbnail });
+            updated += 1;
           }
-          const entries = [...byId.values()]
-            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-            .slice(0, MAX_ENTRIES);
-          return {
-            entries,
-            proteinTarget:
-              state.proteinTarget > 0
-                ? state.proteinTarget
-                : asNumber(incoming.proteinTarget),
-          };
+          const incomingTarget = Math.max(0, Math.round(asNumber(incoming.proteinTarget)));
+          const proteinTarget =
+            incomingTarget > 0 ? incomingTarget : state.proteinTarget;
+          targetChanged = proteinTarget !== state.proteinTarget;
+          return { entries: thinEntries([...byId.values()]), proteinTarget };
         });
-        return added;
+        return { added, updated, targetChanged };
       },
     }),
     {
       name: "gram-study-log",
-      version: 2,
+      version: 3,
       partialize: (state) => ({
-        entries: state.entries,
+        entries: thinEntries(state.entries),
         proteinTarget: state.proteinTarget,
       }),
-      migrate: (persisted, version) => {
+      migrate: (persisted) => {
         const data = (persisted ?? {}) as Partial<PersistShape>;
         const entries = Array.isArray(data.entries)
           ? data.entries.map((entry) =>
@@ -128,9 +163,8 @@ export const useLogStore = create<Store>()(
             )
           : [];
         return {
-          entries,
+          entries: thinEntries(entries),
           proteinTarget: asNumber(data.proteinTarget),
-          ...(version < 2 ? {} : {}),
         };
       },
     },

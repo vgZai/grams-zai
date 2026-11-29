@@ -267,12 +267,13 @@ function Home() {
         toast.error("That file isn’t a Gram backup.");
         return;
       }
-      const added = importBackup(parsed);
-      toast.success(
-        added === 0
-          ? "Already up to date."
-          : `Restored ${added} ${added === 1 ? "entry" : "entries"}.`,
-      );
+      const { added, updated, targetChanged } = importBackup(parsed);
+      const parts = [
+        added > 0 ? `Added ${added}` : "",
+        updated > 0 ? `updated ${updated}` : "",
+        targetChanged ? "protein target restored" : "",
+      ].filter(Boolean);
+      toast.success(parts.length > 0 ? `${parts.join(", ")}.` : "Already up to date.");
     } catch {
       toast.error("Could not read that backup.");
     }
@@ -282,6 +283,8 @@ function Home() {
     <main className="mx-auto min-h-dvh w-full max-w-xl px-4 pt-3 pb-16">
       <Toaster
         position="top-center"
+        offset={72}
+        mobileOffset={72}
         toastOptions={{
           className: "font-sans! bg-surface! text-ink! border-border!",
         }}
@@ -388,11 +391,19 @@ function Home() {
 
       {targetOpen ? (
         <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 p-3 sm:items-center">
-          <div className="w-full max-w-sm rounded-xl bg-surface p-5 shadow-[var(--shadow-border)]">
-            <h2 className="font-display text-xl font-medium">Daily target</h2>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="target-title"
+            className="w-full max-w-sm rounded-xl bg-surface p-5 shadow-[var(--shadow-border)]"
+          >
+            <h2 id="target-title" className="font-display text-xl font-medium">
+              Daily target
+            </h2>
             <input
               inputMode="numeric"
               value={targetDraft}
+              autoFocus
               onChange={(event) => setTargetDraft(event.target.value)}
               placeholder="e.g. 120"
               className="mt-4 h-12 w-full rounded-md bg-bg px-3 font-display text-2xl tabular-nums shadow-[var(--shadow-input)] focus:ring-2 focus:ring-primary/30 focus:outline-none"
@@ -402,22 +413,21 @@ function Home() {
                 type="button"
                 variant="secondary"
                 className="flex-1"
-                onClick={() => {
-                  setProteinTarget(0);
-                  setTargetOpen(false);
-                }}
+                onClick={() => setTargetOpen(false)}
               >
-                Clear
+                Cancel
               </Button>
               <Button
                 type="button"
                 className="flex-1"
+                disabled={
+                  targetDraft.trim() === "" ||
+                  !Number.isFinite(Number(targetDraft)) ||
+                  Number(targetDraft) <= 0
+                }
                 onClick={() => {
                   const value = Number(targetDraft);
-                  if (!Number.isFinite(value) || value < 0) {
-                    toast.error("Enter a number of grams.");
-                    return;
-                  }
+                  if (!Number.isFinite(value) || value <= 0) return;
                   setProteinTarget(value);
                   setTargetOpen(false);
                 }}
@@ -425,6 +435,18 @@ function Home() {
                 Save
               </Button>
             </div>
+            {proteinTarget > 0 ? (
+              <button
+                type="button"
+                className="mt-3 w-full text-sm text-muted"
+                onClick={() => {
+                  setProteinTarget(0);
+                  setTargetOpen(false);
+                }}
+              >
+                Clear target
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}

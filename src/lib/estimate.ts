@@ -80,6 +80,18 @@ const SCHEMA = {
   },
 } as const;
 
+const MAX_NOTE_CHARS = 1000;
+const MAX_PHOTOS = 2;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function jpegBytes(url: string): number | null {
+  const match = /^data:image\/jpeg;base64,([a-z0-9+/]+={0,2})$/i.exec(url);
+  if (!match) return null;
+  const body = match[1];
+  const padding = body.endsWith("==") ? 2 : body.endsWith("=") ? 1 : 0;
+  return Math.floor((body.length * 3) / 4) - padding;
+}
+
 type ChatContent =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
@@ -170,7 +182,10 @@ async function callXai(
   apiKey: string,
   messages: { role: string; content: unknown }[],
   useSchema: boolean,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; text: string }
+  | { ok: false; error: string; retryWithoutSchema: boolean }
+> {
   const body: Record<string, unknown> = {
     model: "grok-4.3",
     reasoning_effort: "low",
@@ -189,21 +204,31 @@ async function callXai(
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    return { ok: false, error: `xAI API error ${res.status}` };
+    return {
+      ok: false,
+      error: `xAI API error ${res.status}`,
+      retryWithoutSchema: useSchema && res.status === 400,
+    };
   }
   const json = (await res.json()) as {
     choices?: { message?: { content?: string } }[];
   };
   const text = json.choices?.[0]?.message?.content ?? "";
-  if (!text) return { ok: false, error: "Empty estimate from the model." };
+  if (!text) {
+    return {
+      ok: false,
+      error: "Empty estimate from the model.",
+      retryWithoutSchema: useSchema,
+    };
+  }
   return { ok: true, text };
 }
 
 export const estimateFood = createServerFn({ method: "POST" })
   .validator((input: { text: string; imageDataUrls: string[] }) => ({
-    text: String(input.text ?? ""),
+    text: String(input.text ?? "").slice(0, MAX_NOTE_CHARS + 1),
     imageDataUrls: Array.isArray(input.imageDataUrls)
-      ? input.imageDataUrls.filter((url) => typeof url === "string").slice(0, 2)
+      ? input.imageDataUrls.filter((url) => typeof url === "string").slice(0, MAX_PHOTOS + 1)
       : [],
   }))
   .handler(async ({ data }) => {
@@ -216,7 +241,23 @@ export const estimateFood = createServerFn({ method: "POST" })
     }
 
     const text = data.text.trim();
-    const images = data.imageDataUrls;
+    if (text.length > MAX_NOTE_CHARS) {
+      return { ok: false as const, error: "That note is too long." };
+    }
+    if (data.imageDataUrls.length > MAX_PHOTOS) {
+      return { ok: false as const, error: "Two photos max." };
+    }
+    const images: string[] = [];
+    for (const url of data.imageDataUrls) {
+      const bytes = jpegBytes(url);
+      if (bytes === null) {
+        return { ok: false as const, error: "Photos must be JPEG." };
+      }
+      if (bytes > MAX_IMAGE_BYTES) {
+        return { ok: false as const, error: "That photo is too large." };
+      }
+      images.push(url);
+    }
     if (!text && images.length === 0) {
       return { ok: false as const, error: "Type a food or add a photo." };
     }
@@ -240,7 +281,7 @@ export const estimateFood = createServerFn({ method: "POST" })
     ];
 
     let result = await callXai(apiKey, messages, true);
-    if (!result.ok) {
+    if (!result.ok && result.retryWithoutSchema) {
       result = await callXai(apiKey, messages, false);
     }
     if (!result.ok) {

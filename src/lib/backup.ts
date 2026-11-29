@@ -27,15 +27,12 @@ export function parseBackup(raw: unknown): {
 } | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
-  const nested =
-    o.state && typeof o.state === "object"
-      ? (o.state as Record<string, unknown>)
-      : o;
-  const entries = nested.entries;
-  if (!Array.isArray(entries)) return null;
+  if (o.app !== "gram" || !Array.isArray(o.entries)) return null;
   const proteinTarget =
-    typeof nested.proteinTarget === "number" ? nested.proteinTarget : 0;
-  return { entries, proteinTarget };
+    typeof o.proteinTarget === "number" && Number.isFinite(o.proteinTarget)
+      ? o.proteinTarget
+      : 0;
+  return { entries: o.entries, proteinTarget };
 }
 
 export function downloadBackup(backup: GramBackup) {
