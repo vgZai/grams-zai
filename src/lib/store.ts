@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { dayKey } from "./dates";
 import type { DayTotals, LogEntry } from "./types";
 
 const MAX_ENTRIES = 120;
@@ -14,6 +15,10 @@ type Store = PersistShape & {
   updateEntry: (id: string, patch: Partial<LogEntry>) => void;
   removeEntry: (id: string) => void;
   setProteinTarget: (grams: number) => void;
+  importBackup: (incoming: {
+    entries: unknown[];
+    proteinTarget?: number;
+  }) => number;
 };
 
 function asNumber(value: unknown): number {
@@ -58,6 +63,7 @@ function migrateEntry(raw: Record<string, unknown>): LogEntry {
     inputText: String(raw.inputText ?? ""),
     thumbnail: typeof raw.thumbnail === "string" ? raw.thumbnail : null,
     userEdited: Boolean(raw.userEdited),
+    backfilled: Boolean(raw.backfilled),
   };
 }
 
@@ -82,6 +88,30 @@ export const useLogStore = create<Store>()(
         })),
       setProteinTarget: (grams) =>
         set({ proteinTarget: Math.max(0, Math.round(grams)) }),
+      importBackup: (incoming) => {
+        let added = 0;
+        set((state) => {
+          const byId = new Map(state.entries.map((entry) => [entry.id, entry]));
+          for (const raw of incoming.entries) {
+            if (!raw || typeof raw !== "object") continue;
+            const entry = migrateEntry(raw as Record<string, unknown>);
+            if (!entry.id || byId.has(entry.id)) continue;
+            byId.set(entry.id, entry);
+            added += 1;
+          }
+          const entries = [...byId.values()]
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .slice(0, MAX_ENTRIES);
+          return {
+            entries,
+            proteinTarget:
+              state.proteinTarget > 0
+                ? state.proteinTarget
+                : asNumber(incoming.proteinTarget),
+          };
+        });
+        return added;
+      },
     }),
     {
       name: "gram-study-log",
@@ -118,6 +148,26 @@ export function sumDay(entries: LogEntry[]): DayTotals {
     },
     { protein: 0, carbs: 0, fat: 0, calories: 0 },
   );
+}
+
+export function populatedDailyCalories(entries: LogEntry[]): {
+  days: number;
+  calories: number;
+} {
+  const today = dayKey();
+  const byDay = new Map<string, number>();
+  for (const entry of entries) {
+    if (!entry.dayKey || entry.dayKey === today) continue;
+    byDay.set(entry.dayKey, (byDay.get(entry.dayKey) ?? 0) + entry.calories);
+  }
+  const days = byDay.size;
+  if (days === 0) return { days: 0, calories: 0 };
+  const totals = [...byDay.values()];
+  let sum = 0;
+  for (const calories of totals) sum += calories;
+  if (days > 1) sum -= Math.min(...totals);
+  const counted = days > 1 ? days - 1 : days;
+  return { days, calories: Math.round(sum / counted) };
 }
 
 export function newEntryId(): string {

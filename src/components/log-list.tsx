@@ -1,11 +1,10 @@
-import { Trash2 } from "lucide-react";
+import { PenLine, Trash2 } from "lucide-react";
 import { formatTime } from "@/lib/dates";
 import type { LogEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function grams(value: number): string {
-  const rounded = Math.round(value * 10) / 10;
-  return rounded % 1 === 0 ? String(rounded) : rounded.toFixed(1);
+  return String(Math.round(value));
 }
 
 export function LogList({
@@ -37,7 +36,9 @@ export function LogList({
                 className="size-14 shrink-0 rounded-sm object-cover outline outline-1 -outline-offset-1 outline-ink/10"
               />
             ) : (
-              <div className="size-14 shrink-0 rounded-sm bg-ink/5" />
+              <div className="flex size-14 shrink-0 items-center justify-center rounded-sm text-subtle outline outline-1 -outline-offset-1 outline-ink/10">
+                <PenLine className="size-5" strokeWidth={1.5} />
+              </div>
             )}
             <div className="min-w-0 flex-1 py-0.5">
               <p className="truncate font-medium">{entry.foodName}</p>
@@ -50,8 +51,12 @@ export function LogList({
                 {" · "}
                 {grams(entry.fatG)}f
                 {" · "}
-                {entry.calories} kcal
-                {entry.userEdited ? " · edited" : ""}
+                {entry.calories} cal
+                {entry.identifiedFrom === "manual"
+                  ? " · manual"
+                  : entry.userEdited
+                    ? " · edited"
+                    : ""}
                 {entry.confidence === "low" ? " · low confidence" : ""}
               </p>
             </div>

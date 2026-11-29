@@ -31,6 +31,7 @@ export type LogEntry = Estimate & {
   inputText: string;
   thumbnail: string | null;
   userEdited: boolean;
+  backfilled?: boolean;
 };
 
 export type DayTotals = {

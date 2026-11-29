@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { resolveLoggedNutrition } from "./macros";
 import type {
   Confidence,
   Estimate,
@@ -12,9 +13,8 @@ The user may send a short note and up to two photos of the same meal (two angles
 Return one JSON object for the whole entry (combine mixed plates into one named meal).
 Prefer USDA FoodData Central household measures. Typical edible amounts: large egg 50 g; cooked chicken thigh with skin ~110 g; palm of meat ~85–110 g; handful of berries ~40 g; scoop of whey powder ~30 g.
 Be conservative with protein if the portion is unclear. Never invent a precise gram weight you cannot justify — put the guess in assumptions.
-When a nutrition-facts label is readable, take calories from the label for the amount eaten (scale the labeled serving the same way you scale protein/carbs/fat). Do not recompute or "correct" labeled calories with 4/4/9 — labels often differ because of fiber, sugar alcohols, or rounding.
-Use 4/4/9 (protein_g*4 + carbs_g*4 + fat_g*9, nearest integer) only when no calorie number is on a label.
-proteinG, carbsG, fatG are grams for the amount eaten, not per 100g.
+If a nutrition-facts label is readable, it wins over any guess. Set fromLabel true. Copy the printed per-serving numbers into labelProteinG, labelCarbsG, labelFatG, and labelCalories exactly as printed. Do not multiply, scale, round, or replace them with 4/4/9. If one of those four is not printed, use 0. servings is how many of that printed serving were eaten (half a bottle is 0.5, one serving is 1). Do not multiply the label by servings. When fromLabel is true, set proteinG, carbsG, and fatG to 0.
+If no label is readable, set fromLabel false, servings to 1, and every label field to 0. proteinG, carbsG, and fatG are your estimate in grams for the amount eaten, not per 100g. Do not calculate calories.
 photoTextAgreement:
 - no_photo if there is no image
 - no_text if there is an image but no usable note
@@ -38,7 +38,12 @@ const SCHEMA = {
         "proteinG",
         "carbsG",
         "fatG",
-        "calories",
+        "fromLabel",
+        "labelProteinG",
+        "labelCarbsG",
+        "labelFatG",
+        "labelCalories",
+        "servings",
         "confidence",
         "assumptions",
         "usdaEquivalent",
@@ -52,7 +57,12 @@ const SCHEMA = {
         proteinG: { type: "number" },
         carbsG: { type: "number" },
         fatG: { type: "number" },
-        calories: { type: "number" },
+        fromLabel: { type: "boolean" },
+        labelProteinG: { type: "number" },
+        labelCarbsG: { type: "number" },
+        labelFatG: { type: "number" },
+        labelCalories: { type: "number" },
+        servings: { type: "number" },
         confidence: { type: "string", enum: ["low", "medium", "high"] },
         assumptions: { type: "array", items: { type: "string" } },
         usdaEquivalent: { type: "string" },
@@ -108,29 +118,29 @@ function num(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function clampG(value: number): number {
-  return Math.max(0, Math.round(value * 10) / 10);
-}
-
 function parseEstimate(raw: unknown): Estimate | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const foodName = String(o.foodName ?? "").trim();
   if (!foodName) return null;
-  const proteinG = clampG(num(o.proteinG));
-  const carbsG = clampG(num(o.carbsG));
-  const fatG = clampG(num(o.fatG));
-  let calories = Math.round(num(o.calories));
-  if (calories <= 0) {
-    calories = Math.round(proteinG * 4 + carbsG * 4 + fatG * 9);
-  }
+  const logged = resolveLoggedNutrition({
+    proteinG: num(o.proteinG),
+    carbsG: num(o.carbsG),
+    fatG: num(o.fatG),
+    fromLabel: o.fromLabel === true,
+    labelProteinG: num(o.labelProteinG),
+    labelCarbsG: num(o.labelCarbsG),
+    labelFatG: num(o.labelFatG),
+    labelCalories: num(o.labelCalories),
+    servings: num(o.servings),
+  });
   return {
     foodName,
     portion: String(o.portion ?? "").trim(),
-    proteinG,
-    carbsG,
-    fatG,
-    calories: Math.max(0, calories),
+    proteinG: logged.proteinG,
+    carbsG: logged.carbsG,
+    fatG: logged.fatG,
+    calories: logged.calories,
     confidence: asConfidence(o.confidence),
     assumptions: Array.isArray(o.assumptions)
       ? o.assumptions.map(String).filter(Boolean).slice(0, 6)
@@ -162,7 +172,8 @@ async function callXai(
   useSchema: boolean,
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const body: Record<string, unknown> = {
-    model: "grok-4.20-non-reasoning",
+    model: "grok-4.3",
+    reasoning_effort: "low",
     messages,
     temperature: 0.2,
     max_tokens: 500,

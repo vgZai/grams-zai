@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Download } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Download, Upload } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
 import { Composer, MAX_PHOTOS } from "@/components/composer";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -8,11 +8,12 @@ import { DayHeader } from "@/components/header";
 import { LogList } from "@/components/log-list";
 import { ManualDialog } from "@/components/manual-dialog";
 import { Button } from "@/components/ui/button";
+import { buildBackup, downloadBackup, parseBackup } from "@/lib/backup";
 import { downloadCsv, entriesToCsv } from "@/lib/csv";
-import { dayKey, shiftDayKey } from "@/lib/dates";
+import { atTimeOnDay, dayKey, defaultBackfillTime, formatClock, shiftDayKey } from "@/lib/dates";
 import { estimateFood } from "@/lib/estimate";
 import { compressPhoto, makeThumbnail } from "@/lib/photo";
-import { newEntryId, sumDay, useLogStore } from "@/lib/store";
+import { newEntryId, populatedDailyCalories, sumDay, useLogStore } from "@/lib/store";
 import type { Estimate, LogEntry } from "@/lib/types";
 
 export const Route = createFileRoute("/")({ component: Home });
@@ -53,16 +54,20 @@ function Home() {
     inputText: string;
     photos: string[];
     entryId?: string;
+    dayKey?: string;
+    eatenAt?: string | null;
   } | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
   const [targetDraft, setTargetDraft] = useState("");
+  const restoreRef = useRef<HTMLInputElement>(null);
 
   const proteinTarget = useLogStore((s) => s.proteinTarget);
   const addEntry = useLogStore((s) => s.addEntry);
   const updateEntry = useLogStore((s) => s.updateEntry);
   const removeEntry = useLogStore((s) => s.removeEntry);
   const setProteinTarget = useLogStore((s) => s.setProteinTarget);
+  const importBackup = useLogStore((s) => s.importBackup);
   const entries = useLogStore((s) => s.entries);
 
   const dayEntries = useMemo(
@@ -73,6 +78,7 @@ function Home() {
     [entries, selectedDay],
   );
   const totals = sumDay(dayEntries);
+  const study = useMemo(() => populatedDailyCalories(entries), [entries]);
   const isToday = selectedDay === dayKey();
 
   async function onPickFiles(files: File[]) {
@@ -99,12 +105,20 @@ function Home() {
       return;
     }
     setBusy(true);
+    const logDay = selectedDay;
+    const eatenAt = isToday ? null : defaultBackfillTime(selectedDay, dayEntries);
     try {
       const result = await estimateFood({
         data: { text: note, imageDataUrls: photos },
       });
       if (result.ok) {
-        setPending({ estimate: result.estimate, inputText: note, photos });
+        setPending({
+          estimate: result.estimate,
+          inputText: note,
+          photos,
+          dayKey: logDay,
+          eatenAt,
+        });
         return;
       }
       toast.message(result.error);
@@ -117,6 +131,8 @@ function Home() {
         ),
         inputText: note,
         photos,
+        dayKey: logDay,
+        eatenAt,
       });
     } catch {
       toast.error("Network error. You can still enter numbers yourself.");
@@ -124,20 +140,30 @@ function Home() {
         estimate: emptyEstimate(note, "", photos.length > 0, Boolean(note)),
         inputText: note,
         photos,
+        dayKey: logDay,
+        eatenAt,
       });
     } finally {
       setBusy(false);
     }
   }
 
-  async function onConfirm(estimate: Estimate, userEdited: boolean) {
+  async function onConfirm(
+    estimate: Estimate,
+    userEdited: boolean,
+    eatenAt?: string,
+  ) {
     if (pending?.entryId) {
+      const when =
+        pending.eatenAt != null && eatenAt && pending.dayKey
+          ? atTimeOnDay(pending.dayKey, eatenAt)
+          : undefined;
       updateEntry(pending.entryId, {
         ...estimate,
         userEdited: true,
+        ...(when ? { createdAt: when } : {}),
       });
       setPending(null);
-      toast.success("Entry updated");
       return;
     }
     let thumbnail: string | null = null;
@@ -149,20 +175,24 @@ function Home() {
         thumbnail = first;
       }
     }
+    const logDay = pending?.dayKey ?? dayKey();
+    const backfilled = logDay !== dayKey();
     addEntry({
       ...estimate,
       id: newEntryId(),
-      createdAt: new Date().toISOString(),
-      dayKey: dayKey(),
+      createdAt:
+        backfilled && eatenAt
+          ? atTimeOnDay(logDay, eatenAt)
+          : new Date().toISOString(),
+      dayKey: logDay,
       inputText: pending?.inputText ?? "",
       thumbnail,
       userEdited,
+      backfilled,
     });
     setPending(null);
     setText("");
     setPhotos([]);
-    setSelectedDay(dayKey());
-    toast.success("Saved to today’s log");
   }
 
   function onEdit(entry: LogEntry) {
@@ -171,6 +201,8 @@ function Home() {
       inputText: entry.inputText,
       photos: entry.thumbnail ? [entry.thumbnail] : [],
       entryId: entry.id,
+      dayKey: entry.dayKey,
+      eatenAt: entry.dayKey === dayKey() ? null : formatClock(entry.createdAt),
     });
   }
 
@@ -179,9 +211,12 @@ function Home() {
     carbsG: number;
     fatG: number;
     calories: number;
+    eatenAt?: string;
+    foodName: string;
   }) {
+    const backfilled = !isToday;
     addEntry({
-      foodName: "Manual entry",
+      foodName: macros.foodName,
       portion: "Manual",
       proteinG: macros.proteinG,
       carbsG: macros.carbsG,
@@ -194,15 +229,17 @@ function Home() {
       notes: "",
       identifiedFrom: "manual",
       id: newEntryId(),
-      createdAt: new Date().toISOString(),
-      dayKey: dayKey(),
+      createdAt:
+        backfilled && macros.eatenAt
+          ? atTimeOnDay(selectedDay, macros.eatenAt)
+          : new Date().toISOString(),
+      dayKey: backfilled ? selectedDay : dayKey(),
       inputText: "",
       thumbnail: null,
       userEdited: true,
+      backfilled,
     });
     setManualOpen(false);
-    setSelectedDay(dayKey());
-    toast.success("Saved to today’s log");
   }
 
   function onExport() {
@@ -211,6 +248,34 @@ function Home() {
       return;
     }
     downloadCsv("protein-gram-log.csv", entriesToCsv(entries));
+  }
+
+  function onBackup() {
+    if (entries.length === 0 && proteinTarget <= 0) {
+      toast.error("Nothing to back up yet.");
+      return;
+    }
+    downloadBackup(buildBackup(entries, proteinTarget));
+    toast.success("Backup saved. Send that file to the new phone.");
+  }
+
+  async function onRestoreFile(file: File | undefined) {
+    if (!file) return;
+    try {
+      const parsed = parseBackup(JSON.parse(await file.text()));
+      if (!parsed) {
+        toast.error("That file isn’t a Gram backup.");
+        return;
+      }
+      const added = importBackup(parsed);
+      toast.success(
+        added === 0
+          ? "Already up to date."
+          : `Restored ${added} ${added === 1 ? "entry" : "entries"}.`,
+      );
+    } catch {
+      toast.error("Could not read that backup.");
+    }
   }
 
   return (
@@ -229,49 +294,76 @@ function Home() {
         onNext={() => {
           if (!isToday) setSelectedDay(shiftDayKey(selectedDay, 1));
         }}
+        onToday={() => setSelectedDay(dayKey())}
         onSetTarget={() => {
           setTargetDraft(proteinTarget ? String(proteinTarget) : "");
           setTargetOpen(true);
         }}
       />
 
-      {isToday ? (
-        <div className="mt-6">
-          <Composer
-            text={text}
-            onText={setText}
-            photos={photos}
-            onPickFiles={onPickFiles}
-            onRemovePhoto={(index) =>
-              setPhotos((current) => current.filter((_, i) => i !== index))
-            }
-            busy={busy}
-            onSubmit={onSubmit}
-            onManual={() => setManualOpen(true)}
-          />
-        </div>
-      ) : (
-        <p className="mt-8 rounded-lg bg-surface px-4 py-3 text-sm text-muted shadow-[var(--shadow-border)]">
-          Logging is for today only. Browse past days here, or jump back to add
-          an entry.
-        </p>
-      )}
+      <div className="mt-6">
+        <Composer
+          text={text}
+          onText={setText}
+          photos={photos}
+          onPickFiles={onPickFiles}
+          onRemovePhoto={(index) =>
+            setPhotos((current) => current.filter((_, i) => i !== index))
+          }
+          busy={busy}
+          onSubmit={onSubmit}
+          onManual={() => setManualOpen(true)}
+        />
+      </div>
 
       <section className="mt-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-medium tracking-wide text-muted uppercase">
             Log
           </h2>
-          <Button type="button" variant="ghost" size="md" onClick={onExport}>
-            <Download className="size-4" />
-            Export CSV
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            <Button type="button" variant="ghost" size="md" onClick={onBackup}>
+              <Download className="size-4" />
+              Backup
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              onClick={() => restoreRef.current?.click()}
+            >
+              <Upload className="size-4" />
+              Restore
+            </Button>
+            <Button type="button" variant="ghost" size="md" onClick={onExport}>
+              Export CSV
+            </Button>
+            <input
+              ref={restoreRef}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                void onRestoreFile(file);
+              }}
+            />
+          </div>
         </div>
         <LogList
           entries={dayEntries}
           onEdit={onEdit}
           onDelete={removeEntry}
         />
+        {study.days > 0 ? (
+          <p className="mt-6 text-sm text-muted">
+            {study.days} {study.days === 1 ? "day" : "days"} logged ·{" "}
+            <span className="tabular-nums text-ink">{study.calories}</span> cal
+            / day
+            {study.days > 1 ? ", today and the lowest day left out" : ", today left out"}
+          </p>
+        ) : null}
       </section>
 
       {pending ? (
@@ -280,6 +372,7 @@ function Home() {
           photos={pending.photos}
           inputText={pending.inputText}
           mode={pending.entryId ? "edit" : "review"}
+          eatenAt={pending.eatenAt}
           onCancel={() => setPending(null)}
           onConfirm={onConfirm}
         />
@@ -287,6 +380,7 @@ function Home() {
 
       {manualOpen ? (
         <ManualDialog
+          defaultTime={isToday ? null : defaultBackfillTime(selectedDay, dayEntries)}
           onCancel={() => setManualOpen(false)}
           onSave={onManualSave}
         />

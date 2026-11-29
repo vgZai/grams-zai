@@ -13,6 +13,7 @@ export function DayHeader({
   target,
   onPrev,
   onNext,
+  onToday,
   onSetTarget,
 }: {
   dayKey: string;
@@ -20,6 +21,7 @@ export function DayHeader({
   target: number;
   onPrev: () => void;
   onNext: () => void;
+  onToday: () => void;
   onSetTarget: () => void;
 }) {
   const isToday = dayKey === todayKey();
@@ -41,9 +43,16 @@ export function DayHeader({
           >
             <ChevronLeft className="size-5" />
           </Button>
-          <span className="min-w-24 text-center text-sm font-medium">
+          <button
+            type="button"
+            className="min-w-24 text-center text-sm font-medium"
+            aria-label={isToday ? "Today" : "Back to today"}
+            onClick={() => {
+              if (!isToday) onToday();
+            }}
+          >
             {formatDayLabel(dayKey)}
-          </span>
+          </button>
           <Button
             type="button"
             variant="ghost"

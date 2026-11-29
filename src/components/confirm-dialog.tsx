@@ -1,6 +1,7 @@
 import { TriangleAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { caloriesFromMacros } from "@/lib/macros";
 import type { Estimate } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +38,7 @@ export function ConfirmDialog({
   photos,
   inputText,
   mode = "review",
+  eatenAt = null,
   onCancel,
   onConfirm,
 }: {
@@ -44,14 +46,40 @@ export function ConfirmDialog({
   photos: string[];
   inputText: string;
   mode?: "review" | "edit";
+  eatenAt?: string | null;
   onCancel: () => void;
-  onConfirm: (next: Estimate, edited: boolean) => void;
+  onConfirm: (next: Estimate, edited: boolean, eatenAt?: string) => void;
 }) {
   const [protein, setProtein] = useState(String(estimate.proteinG));
   const [carbs, setCarbs] = useState(String(estimate.carbsG));
   const [fat, setFat] = useState(String(estimate.fatG));
   const [calories, setCalories] = useState(String(estimate.calories));
   const [name, setName] = useState(estimate.foodName);
+  const [time, setTime] = useState(eatenAt ?? "");
+
+  function updateMacro(field: "protein" | "carbs" | "fat", value: string) {
+    const next = {
+      protein: field === "protein" ? value : protein,
+      carbs: field === "carbs" ? value : carbs,
+      fat: field === "fat" ? value : fat,
+    };
+    if (field === "protein") setProtein(value);
+    else if (field === "carbs") setCarbs(value);
+    else setFat(value);
+    const proteinG = Number(next.protein);
+    const carbsG = Number(next.carbs);
+    const fatG = Number(next.fat);
+    if (
+      Number.isFinite(proteinG) &&
+      proteinG >= 0 &&
+      Number.isFinite(carbsG) &&
+      carbsG >= 0 &&
+      Number.isFinite(fatG) &&
+      fatG >= 0
+    ) {
+      setCalories(String(caloriesFromMacros(proteinG, carbsG, fatG)));
+    }
+  }
 
   useEffect(() => {
     setProtein(String(estimate.proteinG));
@@ -59,7 +87,8 @@ export function ConfirmDialog({
     setFat(String(estimate.fatG));
     setCalories(String(estimate.calories));
     setName(estimate.foodName);
-  }, [estimate]);
+    setTime(eatenAt ?? "");
+  }, [estimate, eatenAt]);
 
   const proteinN = Number(protein);
   const carbsN = Number(carbs);
@@ -74,7 +103,8 @@ export function ConfirmDialog({
     fatN >= 0 &&
     Number.isFinite(caloriesN) &&
     caloriesN >= 0 &&
-    name.trim().length > 0;
+    name.trim().length > 0 &&
+    (eatenAt === null || /^([01]\d|2[0-3]):[0-5]\d$/.test(time));
 
   const edited =
     Math.abs(proteinN - estimate.proteinG) > 0.05 ||
@@ -166,11 +196,35 @@ export function ConfirmDialog({
         </label>
         <p className="mt-1 text-sm text-muted">{estimate.portion}</p>
 
+        {eatenAt !== null ? (
+          <label className="mt-4 block text-xs font-medium text-muted">
+            Time
+            <input
+              type="time"
+              value={time}
+              onChange={(event) => setTime(event.target.value)}
+              className="mt-1 h-11 w-full rounded-md bg-bg px-3 text-base text-ink shadow-[var(--shadow-input)] focus:ring-2 focus:ring-primary/30 focus:outline-none"
+            />
+          </label>
+        ) : null}
+
         <div className="mt-4 grid grid-cols-2 gap-3">
+          <NumberField
+            label="Carbs"
+            value={carbs}
+            onChange={(value) => updateMacro("carbs", value)}
+            step="0.1"
+          />
           <NumberField
             label="Protein"
             value={protein}
-            onChange={setProtein}
+            onChange={(value) => updateMacro("protein", value)}
+            step="0.1"
+          />
+          <NumberField
+            label="Fat"
+            value={fat}
+            onChange={(value) => updateMacro("fat", value)}
             step="0.1"
           />
           <NumberField
@@ -178,18 +232,6 @@ export function ConfirmDialog({
             value={calories}
             onChange={setCalories}
             step="1"
-          />
-          <NumberField
-            label="Carbs"
-            value={carbs}
-            onChange={setCarbs}
-            step="0.1"
-          />
-          <NumberField
-            label="Fat"
-            value={fat}
-            onChange={setFat}
-            step="0.1"
           />
         </div>
 
@@ -247,6 +289,7 @@ export function ConfirmDialog({
                   calories: Math.round(caloriesN),
                 },
                 edited,
+                eatenAt !== null ? time : undefined,
               )
             }
           >

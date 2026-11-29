@@ -21,6 +21,15 @@ import { renderInstallPage } from "./grok-pwa-plugin.mjs";
 
 const TEMPLATE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+test("does not add a second manifest when the app already has one", () => {
+  const html =
+    '<html><head><link rel="manifest" href="/manifest.webmanifest"></head><body></body></html>';
+  const out = injectGrokPwaHead(html);
+  assert.equal(out.split('rel="manifest"').length - 1, 1);
+  assert.match(out, /href="\/manifest\.webmanifest"/);
+  assert.doesNotMatch(out, /__grok\/manifest/);
+});
+
 test("injects before </head>", () => {
   const out = injectGrokPwaHead("<html><head><title>x</title></head><body></body></html>");
   assert.match(out, /rel="manifest"/);
